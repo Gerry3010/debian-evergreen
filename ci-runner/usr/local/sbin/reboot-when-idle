@@ -1,0 +1,61 @@
+#!/bin/bash
+# debian-evergreen: reboot when an upgrade asks for it, but only while no CI
+# job is running. Settings: /etc/default/reboot-when-idle.
+#
+# Waits up to MAX_WAIT_MIN minutes for the runners to go idle, then gives up
+# until the next timer run. update-watch reports a reboot that has been
+# pending for more than 48 hours, so a box that never goes idle still shows up.
+set -u
+
+MAX_WAIT_MIN=120
+RUNNER_CONTAINERS=""
+WORKER_CONTAINERS=""
+WORKER_PATTERN="Runner.Worker"
+BUSY_COMMAND=""
+# shellcheck source=/dev/null
+[ -r /etc/default/reboot-when-idle ] && . /etc/default/reboot-when-idle
+
+log() { logger -t reboot-when-idle "$*"; echo "$*"; }
+
+[ -f /var/run/reboot-required ] || exit 0
+
+# Prints why the box is busy and returns 0, or returns 1 when it is idle.
+busy() {
+  if [ -n "$BUSY_COMMAND" ]; then
+    local out
+    if out=$(sh -c "$BUSY_COMMAND" 2>/dev/null); then
+      echo "busy check: ${out:-running}"
+      return 0
+    fi
+  fi
+  if [ -n "$RUNNER_CONTAINERS" ]; then
+    local c
+    for c in $(docker ps --format '{{.Names}}'); do
+      case " $RUNNER_CONTAINERS " in
+        *" $c "*) ;;
+        *) echo "job container $c"; return 0 ;;
+      esac
+    done
+  fi
+  local w
+  for w in $WORKER_CONTAINERS; do
+    if docker exec "$w" pgrep -f "$WORKER_PATTERN" >/dev/null 2>&1; then
+      echo "job in $w"
+      return 0
+    fi
+  done
+  return 1
+}
+
+deadline=$(( $(date +%s) + MAX_WAIT_MIN * 60 ))
+while why=$(busy); do
+  if [ "$(date +%s)" -ge "$deadline" ]; then
+    log "reboot pending, still busy ($why); trying again next run"
+    exit 0
+  fi
+  log "reboot pending, waiting: $why"
+  sleep 600
+done
+
+log "reboot pending and no job running: rebooting ($(paste -sd' ' /var/run/reboot-required.pkgs 2>/dev/null))"
+systemctl reboot

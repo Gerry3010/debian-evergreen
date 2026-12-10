@@ -1,0 +1,4 @@
+// debian-evergreen, CI runners: unattended-upgrades does not reboot by itself.
+// Its reboot ignores running jobs. reboot-when-idle.timer takes over and
+// reboots only when no job is running.
+Unattended-Upgrade::Automatic-Reboot "false";

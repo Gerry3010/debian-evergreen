@@ -1,0 +1,9 @@
+// debian-evergreen: turn on the daily apt jobs.
+// Debian's own 20auto-upgrades (written by dpkg-reconfigure unattended-upgrades)
+// stays as it is; this file comes later and wins.
+// Refresh the package lists, download what is upgradable and let
+// unattended-upgrades install it. Clean the package cache once a week.
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Download-Upgradeable-Packages "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::AutocleanInterval "7";

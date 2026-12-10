@@ -1,0 +1,15 @@
+[Unit]
+Description=Check that unattended upgrades work (%i)
+Documentation=https://github.com/Gerry3010/debian-evergreen
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/update-watch %i
+User=update-watch
+Group=update-watch
+# Keeps BAD/SEC_SINCE between runs in /var/lib/update-watch.
+StateDirectory=update-watch
+PrivateTmp=yes
+ProtectHome=yes
+# No NoNewPrivileges or ProtectSystem=strict here: with NOTIFY=mail the local
+# MTA's sendmail is setuid/setgid and writes to its spool directory.

@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily check of unattended upgrades
+
+[Timer]
+OnCalendar=*-*-* 09:17
+Persistent=true
+Unit=update-watch@daily.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,39 @@
+# debian-evergreen: settings for /usr/local/bin/update-watch.
+
+# Where messages go: mail | webhook | ntfy | command | stdout
+# stdout only writes to the journal (journalctl -u 'update-watch@*').
+NOTIFY=stdout
+
+# mail: needs a working /usr/sbin/sendmail (postfix, exim, msmtp-mta, ...).
+#MAIL_TO=ops@example.com
+
+# webhook: POSTs JSON. WEBHOOK_FORMAT=json sends
+#   {"host": ..., "status": "problem|ok|report", "subject": ..., "text": ...}
+# WEBHOOK_FORMAT=slack sends {"text": ...}, which Slack and Mattermost
+# incoming webhooks accept.
+#WEBHOOK_URL=https://hooks.example.com/updates
+#WEBHOOK_FORMAT=json
+
+# ntfy: posts the text to a topic, problems with high priority.
+#NTFY_URL=https://ntfy.sh/your-secret-topic
+
+# webhook and ntfy: extra header lines (one per line, e.g.
+# "Authorization: Bearer ..."), kept out of this file and out of `ps`.
+# Make it readable only by the update-watch user (chmod 600).
+#WEBHOOK_HEADER_FILE=/etc/update-watch/headers
+
+# command: any program. Gets the text on stdin, status and subject as $1, $2.
+#NOTIFY_COMMAND='logger -t update-watch "$1: $2"'
+
+# Name shown in every message (default: short hostname).
+#HOST_LABEL=
+
+# Packages you hold back on purpose and install by hand, as an extended
+# regular expression on the package name. The weekly report lists them when a
+# new version is waiting. Packages on hold (apt-mark hold) are always listed.
+#HELD_PATTERN='^(docker-|containerd)'
+
+# Thresholds in hours.
+#LISTS_MAX_AGE_H=48
+#SECURITY_MAX_AGE_H=20
+#REBOOT_MAX_AGE_H=48

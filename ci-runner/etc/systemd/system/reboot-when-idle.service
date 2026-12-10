@@ -1,0 +1,10 @@
+[Unit]
+Description=Reboot if an upgrade asks for it and no CI job is running
+Documentation=https://github.com/Gerry3010/debian-evergreen
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/reboot-when-idle
+# Waiting for the runners can take up to MAX_WAIT_MIN plus one poll interval.
+TimeoutStartSec=4h

@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly update report (and heartbeat)
+
+[Timer]
+OnCalendar=Mon *-*-* 09:23
+Persistent=true
+Unit=update-watch@weekly.service
+
+[Install]
+WantedBy=timers.target

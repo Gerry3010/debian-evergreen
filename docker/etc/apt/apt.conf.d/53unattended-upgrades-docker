@@ -1,0 +1,9 @@
+// debian-evergreen, Docker hosts: never upgrade the container runtime unattended.
+// An upgrade restarts dockerd and containerd, which takes every container
+// down with it. Install these by hand at a quiet moment; the weekly report of
+// update-watch lists them when a new version is waiting.
+// Entries are regular expressions matched against the package name.
+Unattended-Upgrade::Package-Blacklist {
+        "docker-";
+        "containerd";
+};

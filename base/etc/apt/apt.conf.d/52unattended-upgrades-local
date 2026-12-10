@@ -1,0 +1,23 @@
+// debian-evergreen: additions to Debian's 50unattended-upgrades.
+// That file stays untouched so package upgrades can keep updating it.
+// Lists declared here are appended to the ones there; scalar values here win.
+
+// Debian's default already allows the security archive and point releases.
+// Add stable-updates (timezone data, certificates, fixes that cannot wait for
+// the next point release). Backports are left out on purpose.
+Unattended-Upgrade::Origins-Pattern {
+        "origin=Debian,codename=${distro_codename}-updates,label=Debian";
+};
+
+// Keep /boot from filling up and drop dependencies nothing needs any more.
+Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
+Unattended-Upgrade::Remove-New-Unused-Dependencies "true";
+
+// Reboot when an upgrade asks for it (/var/run/reboot-required), at a fixed
+// time after the upgrade window, even if someone is logged in. The time is in
+// the system time zone; keep servers on UTC so logs and windows line up.
+Unattended-Upgrade::Automatic-Reboot "true";
+Unattended-Upgrade::Automatic-Reboot-WithUsers "true";
+Unattended-Upgrade::Automatic-Reboot-Time "05:30";
+
+Unattended-Upgrade::SyslogEnable "true";

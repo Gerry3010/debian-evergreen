@@ -1,0 +1,20 @@
+# debian-evergreen: settings for /usr/local/sbin/reboot-when-idle.
+# The script reboots only while none of the checks below reports a job.
+
+# Give up after this many minutes and try again with the next timer run.
+MAX_WAIT_MIN=120
+
+# Docker-based runners. Containers listed here are the runners themselves;
+# any other running container counts as a job (Bitbucket and GitLab start
+# one container per job). Leave empty to skip this check.
+RUNNER_CONTAINERS=""
+
+# Runners whose jobs run inside the runner container itself (GitHub Actions).
+# A job counts as running while WORKER_PATTERN matches a process in there.
+WORKER_CONTAINERS=""
+WORKER_PATTERN="Runner.Worker"
+
+# Your own check: a shell command that exits 0 while a job is running and may
+# print the reason. Example for a GitHub runner installed on the host:
+#   BUSY_COMMAND="pgrep -af Runner.Worker"
+BUSY_COMMAND=""

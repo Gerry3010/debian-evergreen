@@ -1,0 +1,9 @@
+[Unit]
+Description=Check daily whether a reboot is pending
+
+[Timer]
+# After the upgrade window (apt-daily-upgrade.timer).
+OnCalendar=*-*-* 05:30
+
+[Install]
+WantedBy=timers.target

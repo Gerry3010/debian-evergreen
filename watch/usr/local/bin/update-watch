@@ -1,0 +1,214 @@
+#!/bin/bash
+# debian-evergreen: notice when unattended upgrades stop doing their job.
+#
+# Usage: update-watch daily|weekly
+#
+#   daily   checks that apt still refreshes its lists, that security updates
+#           get installed and that a pending reboot happens. It sends a
+#           message only when the result changes: once when something goes
+#           wrong, once when it is fine again.
+#   weekly  always sends a short report. It doubles as a heartbeat: if the
+#           report stops arriving, the watch itself is broken.
+#
+# Needs no root: apt list, /var/run/reboot-required and /boot are readable by
+# everyone. Settings come from /etc/default/update-watch; variables set in the
+# environment override them.
+# DRY_RUN=1 prints the message instead of sending it and keeps the state file.
+set -u
+
+# --- settings ------------------------------------------------------------
+# /etc/default/update-watch sets them; the environment wins, for test runs.
+vars=(NOTIFY MAIL_TO WEBHOOK_URL WEBHOOK_FORMAT WEBHOOK_HEADER_FILE NTFY_URL
+      NOTIFY_COMMAND HOST_LABEL HELD_PATTERN LISTS_MAX_AGE_H SECURITY_MAX_AGE_H
+      REBOOT_MAX_AGE_H STATE_FILE DRY_RUN)
+declare -A from_env=()
+for v in "${vars[@]}"; do [ -n "${!v+x}" ] && from_env[$v]=${!v}; done
+# shellcheck source=/dev/null
+[ -r /etc/default/update-watch ] && . /etc/default/update-watch
+for v in "${!from_env[@]}"; do printf -v "$v" '%s' "${from_env[$v]}"; done
+
+NOTIFY=${NOTIFY:-stdout}                 # mail | webhook | ntfy | command | stdout
+MAIL_TO=${MAIL_TO:-}
+WEBHOOK_URL=${WEBHOOK_URL:-}
+WEBHOOK_FORMAT=${WEBHOOK_FORMAT:-json}   # json | slack
+WEBHOOK_HEADER_FILE=${WEBHOOK_HEADER_FILE:-}
+NTFY_URL=${NTFY_URL:-}
+NOTIFY_COMMAND=${NOTIFY_COMMAND:-}
+HOST_LABEL=${HOST_LABEL:-}
+HELD_PATTERN=${HELD_PATTERN:-}
+LISTS_MAX_AGE_H=${LISTS_MAX_AGE_H:-48}
+SECURITY_MAX_AGE_H=${SECURITY_MAX_AGE_H:-20}
+REBOOT_MAX_AGE_H=${REBOOT_MAX_AGE_H:-48}
+STATE_FILE=${STATE_FILE:-}
+DRY_RUN=${DRY_RUN:-0}
+
+MODE=${1:-daily}
+case "$MODE" in daily|weekly) ;; *) echo "usage: update-watch daily|weekly" >&2; exit 64 ;; esac
+HOST_LABEL=${HOST_LABEL:-$(hostname -s)}
+if [ -z "$STATE_FILE" ]; then
+  if [ -n "${STATE_DIRECTORY:-}" ]; then
+    STATE_FILE="$STATE_DIRECTORY/state"
+  else
+    STATE_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/update-watch.state"
+  fi
+fi
+
+now=$(date +%s)
+age_of() { [ -e "$1" ] && echo $(( now - $(stat -c %Y "$1") )) || echo -1; }
+hours() { echo "$(( $1 / 3600 )) h"; }
+ago() { [ "$1" -lt 0 ] && echo "never" || echo "$(( $1 / 3600 )) h ago"; }
+
+# --- state ---------------------------------------------------------------
+BAD=0; SEC_SINCE=0; LAST_TEXT=""
+if [ -r "$STATE_FILE" ]; then
+  while IFS= read -r line; do
+    case "$line" in
+      BAD=[01]) BAD=${line#BAD=} ;;
+      SEC_SINCE=*) v=${line#SEC_SINCE=}; [[ $v =~ ^[0-9]+$ ]] && SEC_SINCE=$v ;;
+      LAST_TEXT=*) LAST_TEXT=${line#LAST_TEXT=} ;;
+    esac
+  done < "$STATE_FILE"
+fi
+
+save_state() {
+  [ "$DRY_RUN" = 1 ] && return
+  mkdir -p "$(dirname "$STATE_FILE")"
+  printf 'BAD=%s\nSEC_SINCE=%s\nLAST_TEXT=%s\n' "$BAD" "$SEC_SINCE" "$LAST_TEXT" > "$STATE_FILE.tmp" \
+    && mv "$STATE_FILE.tmp" "$STATE_FILE"
+}
+
+# --- checks --------------------------------------------------------------
+upgradable=$(apt list --upgradable 2>/dev/null | tail -n +2)
+problems=()
+
+lists_age=$(age_of /var/lib/apt/periodic/update-success-stamp)
+[ "$lists_age" -lt 0 ] && lists_age=$(age_of /var/lib/apt/periodic/update-stamp)
+if [ "$lists_age" -lt 0 ] || [ "$lists_age" -gt $(( LISTS_MAX_AGE_H * 3600 )) ]; then
+  problems+=("apt lists last refreshed: $(ago "$lists_age") (apt-daily.timer off?)")
+fi
+
+mapfile -t sec < <(printf '%s\n' "$upgradable" | awk -F/ '/-security/ {print $1}')
+if [ "${#sec[@]}" -gt 0 ]; then
+  [ "$SEC_SINCE" -eq 0 ] && SEC_SINCE=$now
+  if [ $(( now - SEC_SINCE )) -gt $(( SECURITY_MAX_AGE_H * 3600 )) ]; then
+    problems+=("${#sec[@]} security updates waiting for $(( (now - SEC_SINCE) / 3600 )) h: ${sec[*]:0:8}")
+  fi
+else
+  SEC_SINCE=0
+fi
+
+running=$(uname -r)
+newest=$(find /boot -maxdepth 1 -name 'vmlinuz-*' -printf '%f\n' 2>/dev/null | sed 's/^vmlinuz-//' | sort -V | tail -1)
+rr_age=$(age_of /var/run/reboot-required)
+kern_age=-1
+[ -n "$newest" ] && kern_age=$(age_of "/boot/vmlinuz-$newest")
+if [ "$rr_age" -gt $(( REBOOT_MAX_AGE_H * 3600 )) ]; then
+  problems+=("reboot pending for $(hours "$rr_age") ($(paste -sd' ' /var/run/reboot-required.pkgs 2>/dev/null))")
+elif [ -n "$newest" ] && [ "$newest" != "$running" ] && [ "$kern_age" -gt $(( REBOOT_MAX_AGE_H * 3600 )) ]; then
+  problems+=("kernel $running running, $newest installed $(ago "$kern_age")")
+fi
+
+# --- notify --------------------------------------------------------------
+json_escape() {
+  local s=$1
+  s=${s//\\/\\\\}; s=${s//\"/\\\"}
+  s=${s//$'\n'/\\n}; s=${s//$'\r'/\\r}; s=${s//$'\t'/\\t}
+  printf '%s' "$s"
+}
+
+# $1 = problem | ok | report, $2 = subject, $3 = text
+notify() {
+  local status=$1 subject=$2 text=$3
+  if [ "$DRY_RUN" = 1 ] || [ "$NOTIFY" = stdout ]; then
+    printf '[%s] %s\n%s\n' "$status" "$subject" "$text"
+    return
+  fi
+  case "$NOTIFY" in
+    mail)
+      [ -n "$MAIL_TO" ] || { echo "update-watch: MAIL_TO is empty" >&2; return 1; }
+      printf 'To: %s\nSubject: %s\nContent-Type: text/plain; charset=UTF-8\n\n%s\n' \
+        "$MAIL_TO" "$subject" "$text" | /usr/sbin/sendmail -t
+      ;;
+    webhook)
+      [ -n "$WEBHOOK_URL" ] || { echo "update-watch: WEBHOOK_URL is empty" >&2; return 1; }
+      local body headers=()
+      if [ "$WEBHOOK_FORMAT" = slack ]; then
+        body="{\"text\":\"$(json_escape "$subject"$'\n'"$text")\"}"
+      else
+        body="{\"host\":\"$(json_escape "$HOST_LABEL")\",\"status\":\"$status\",\"subject\":\"$(json_escape "$subject")\",\"text\":\"$(json_escape "$text")\"}"
+      fi
+      [ -n "$WEBHOOK_HEADER_FILE" ] && headers=(-H "@$WEBHOOK_HEADER_FILE")
+      printf '%s' "$body" | curl -fsS -m 30 -X POST "$WEBHOOK_URL" \
+        -H 'Content-Type: application/json' "${headers[@]}" --data-binary @- >/dev/null
+      ;;
+    ntfy)
+      [ -n "$NTFY_URL" ] || { echo "update-watch: NTFY_URL is empty" >&2; return 1; }
+      local prio=default
+      [ "$status" = problem ] && prio=high
+      local headers=()
+      [ -n "$WEBHOOK_HEADER_FILE" ] && headers=(-H "@$WEBHOOK_HEADER_FILE")
+      printf '%s' "$text" | curl -fsS -m 30 -H "Title: $subject" -H "Priority: $prio" \
+        "${headers[@]}" --data-binary @- "$NTFY_URL" >/dev/null
+      ;;
+    command)
+      [ -n "$NOTIFY_COMMAND" ] || { echo "update-watch: NOTIFY_COMMAND is empty" >&2; return 1; }
+      printf '%s\n' "$text" | sh -c "$NOTIFY_COMMAND" update-watch "$status" "$subject"
+      ;;
+    *)
+      echo "update-watch: unknown NOTIFY=$NOTIFY" >&2; return 1 ;;
+  esac
+}
+
+text=$(printf '%s\n' "${problems[@]}")
+text=${text%$'\n'}
+
+if [ "$MODE" = daily ]; then
+  if [ "${#problems[@]}" -gt 0 ]; then
+    # Only on change: the first time it goes wrong, or when the reason changes.
+    flat=${text//$'\n'/; }
+    if [ "$BAD" = 0 ] || [ "$flat" != "$LAST_TEXT" ]; then
+      notify problem "$HOST_LABEL: updates need attention" "$text" || exit 1
+    fi
+    BAD=1; LAST_TEXT=$flat
+  else
+    if [ "$BAD" = 1 ]; then
+      notify ok "$HOST_LABEL: updates back on track" "Kernel $running, nothing waiting too long." || exit 1
+    fi
+    BAD=0; LAST_TEXT=""
+  fi
+  save_state
+  exit 0
+fi
+
+# --- weekly report -------------------------------------------------------
+os=$( (. /etc/os-release && echo "$PRETTY_NAME") 2>/dev/null )
+other=$(printf '%s\n' "$upgradable" | grep -c . )
+other=$(( other - ${#sec[@]} ))
+# Package names may contain . and +, which mean something in a regex.
+held=$(apt-mark showhold 2>/dev/null | sed 's/[.+]/\\&/g' | paste -sd'|')
+pattern=$HELD_PATTERN
+[ -n "$held" ] && pattern="${pattern:+$pattern|}^($held)\$"
+manual=""
+if [ -n "$pattern" ]; then
+  # ENVIRON instead of -v: awk would eat the backslashes of -v values.
+  manual=$(printf '%s\n' "$upgradable" | PATTERN=$pattern awk -F'[/ ]' '$1 ~ ENVIRON["PATTERN"] {printf "%s %s, ", $1, $3}')
+  manual=${manual%, }
+fi
+reboot="not needed"
+[ "$rr_age" -ge 0 ] && reboot="pending for $(hours "$rr_age")"
+[ -n "$newest" ] && [ "$newest" != "$running" ] && reboot="$reboot, kernel $newest installed"
+
+report="$os, kernel $running
+Package lists refreshed: $(ago "$lists_age"), last unattended run: $(ago "$(age_of /var/lib/apt/periodic/upgrade-stamp)")
+Waiting: ${#sec[@]} security, $other other
+Install by hand: ${manual:-nothing}
+Reboot: $reboot
+Up since: $(uptime -s 2>/dev/null)"
+[ -n "$text" ] && report="$report
+Problems:
+$text"
+
+status=report
+[ "${#problems[@]}" -gt 0 ] && status=problem
+notify "$status" "$HOST_LABEL: weekly update report" "$report" || exit 1
+save_state
